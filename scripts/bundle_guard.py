@@ -219,9 +219,9 @@ def read_plist(data):
     return d
 
 
-def git(repo, *args):
+def git(repo, *args, stdin=None):
     env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
-    return subprocess.run(["git", "-C", repo] + list(args), check=True, stdout=subprocess.PIPE, env=env).stdout
+    return subprocess.run(["git", "-C", repo] + list(args), check=True, stdout=subprocess.PIPE, env=env, input=stdin).stdout
 
 
 def compare(files, policy, repo, commit):

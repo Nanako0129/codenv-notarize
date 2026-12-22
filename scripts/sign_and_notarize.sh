@@ -36,7 +36,7 @@ FOUND="$(security find-identity -v -p codesigning "$KC" | grep -F '"Developer ID
 [ "$(grep -c . <<<"$FOUND")" = 1 ] || { echo "找不到（或不只一個）$APPLE_TEAM_ID 的 Developer ID Application 憑證" >&2; exit 1; }
 ID="$(grep -oE '\b[0-9A-F]{40}\b' <<<"$FOUND")"
 
-# Apple 的時間戳記與票據服務偶爾會暫時失敗；失敗就要重新核准，所以先原地重試
+# Apple 的時間戳記與票據服務、hdiutil 偶爾會暫時失敗；失敗就要重新核准，所以先原地重試
 retry() {
     local I
     for I in 1 2 3 4 5; do
@@ -79,7 +79,7 @@ ditto -c -k --keepParent "$APP" "$WORK/app.zip"
 notarize "$WORK/app.zip"
 retry xcrun stapler staple "$APP"
 
-"$HERE/make_dmg.sh" "$APP" "$VERSION" "$DMG"
+retry "$HERE/make_dmg.sh" "$APP" "$VERSION" "$DMG"
 retry codesign --force --timestamp --sign "$ID" --keychain "$KC" "$DMG"
 notarize "$DMG"
 retry xcrun stapler staple "$DMG"

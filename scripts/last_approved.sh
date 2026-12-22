@@ -1,5 +1,5 @@
 #!/bin/bash
-# 印出上一次「sign 真的成功」（＝你核准過）的 commit；沒有就不印。
+# 印出上一次「sign 真的成功」（＝審核人核准過）的 commit；沒有就不印。
 # 不看整個 run 的成功與否：重跑時 sign 會被略過，整個 run 仍可能顯示成功。
 # 需要 GH_TOKEN（actions: read）、GITHUB_REPOSITORY、GITHUB_RUN_ID
 set -euo pipefail

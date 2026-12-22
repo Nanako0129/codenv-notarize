@@ -1,7 +1,7 @@
 # codenv 簽章與公證。由主 repo（olilllioli287/codenv）推 v* 標籤後觸發。
-# 順序：request → build（無金鑰、會跑對方的程式）→ inspect（乾淨機器，產生審核摘要）
-#       → 你在 apple-notarize 按核准 → sign（有金鑰、不跑對方的程式）→ callback（通知主 repo 發布）
-# 這個 repo 不要用 actions/cache：build 會跑對方的程式，cache 可能被它寫入。
+# 順序：request → build（無金鑰、會跑主 repo 的程式）→ inspect（乾淨機器，產生審核摘要）
+#       → 審核人在 apple-notarize 按核准 → sign（有金鑰、不跑主 repo 的程式）→ callback（通知主 repo 發布）
+# 這個 repo 不要用 actions/cache：build 會跑主 repo 的程式，cache 可能被它寫入。
 name: notarize
 run-name: notarize ${{ inputs.tag }} ${{ inputs.commit_sha }}
 
@@ -157,7 +157,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: 拿你核准的那一份，再檢查、再跟原始碼比對一次
+      - name: 拿審核人核准的那一份，再檢查、再跟原始碼比對一次
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
@@ -223,3 +223,19 @@ jobs:
             '{ref: "main", inputs: {tag: $tag, commit_sha: $sha, run_id: $run, artifact_id: $art, dmg_sha256: $dmg}}' |
             gh api --method POST "repos/$SOURCE_REPO/actions/workflows/publish-signed.yml/dispatches" --input -
           echo "已通知主 repo：https://github.com/$SOURCE_REPO/actions/workflows/publish-signed.yml" >> "$GITHUB_STEP_SUMMARY"
+
+  result:
+    # sign 被略過時（例如重跑），整個 run 會顯示成功，但其實什麼都沒簽；這裡讓它明確失敗
+    needs: [sign, callback]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: 確認真的簽了、也通知了主 repo
+        env:
+          SIGN: ${{ needs.sign.result }}
+          CALLBACK: ${{ needs.callback.result }}
+        run: |
+          [ "$SIGN" = success ] || { echo "::error::沒有簽章（sign：$SIGN）。重跑不會簽，請由主 repo 重新送出請求、重新核准"; exit 1; }
+          [ "$CALLBACK" = success ] || { echo "::error::已簽章，但沒通知到主 repo（callback：$CALLBACK）。按 Re-run failed jobs 只會重送通知"; exit 1; }

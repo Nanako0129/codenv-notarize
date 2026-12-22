@@ -124,7 +124,8 @@ class Report(ScriptCase):
         self.assertIn("/compare/%s...%s" % (a, b), r)
         self.assertIn("建置設定、相依套件與內附腳本的變動：1 個檔案", r)
         self.assertIn("ab" * 32, r)
-        self.assertIn("git diff %s %s" % (a, b), r)
+        self.assertIn("git diff --text --no-ext-diff --no-textconv %s %s" % (a, b), r)
+        self.assertNotIn("看不到內容", r)
         self.assertIn("重新編譯", self.report(repo, b, b))
         self.assertIn("不在這次的歷史裡", self.report(repo, evil, b))
         self.assertIn("不在這次的歷史裡", self.report(repo, "0" * 40, b))
@@ -137,6 +138,22 @@ class Report(ScriptCase):
         self.assertIn("建置設定、相依套件與內附腳本的變動：4 個檔案", hot)
         self.assertIn("全部變動：5 個檔案", hot)
         self.assertNotIn("Sources/App.swift", hot.split("### 全部變動")[0])
+        # 差異頁看不到內容的原始碼要警告：塞 NUL 的、被 .gitattributes 收起來的；差異與整份審核都要列
+        repo_base = self.git(repo, "rev-parse", "HEAD")
+        self.write("source/Sources/Nul.swift", "// \0\ncode()\n")
+        self.write("source/Sources/NoDiff.swift", "code()\n")
+        self.write("source/Sources/Gen.swift", "code()\n")
+        self.write("source/Sources/Plain.swift", "code()\n")
+        self.write("source/Sources/.gitattributes", "NoDiff.swift -diff\nGen.swift linguist-generated\n")
+        self.git(repo, "add", "-A")
+        self.git(repo, "commit", "-qm", "dark")
+        for start in (repo_base, ""):
+            r = self.report(repo, start, self.git(repo, "rev-parse", "HEAD"))
+            self.assertIn("看不到內容：3 個檔案", r)
+            part = r.split("看不到內容")[1].split("```")[1]
+            for n in ("Nul", "NoDiff", "Gen"):
+                self.assertIn("Sources/%s.swift" % n, part)
+            self.assertNotIn("Plain", part)
         self.write("source/x`\n## 假的標題", "x")
         self.git(repo, "add", "-A")
         self.git(repo, "commit", "-qm", "c")
@@ -153,7 +170,7 @@ class SignFlow(ScriptCase):
                               '[ "$1" != import ] || cp "$2" "$FAKE/imported"\n')
         self.write("identity", identity + "\n")
         self.fake("codesign", 'echo "codesign ${!#} $*" >> "$FAKE/log"\n')
-        self.fake("hdiutil", 'touch "${!#}"\n')
+        self.fake("hdiutil", '[ ! -e "${!#}" ] || exit 1\ntouch "${!#}"\nif [ -f "$FAKE/busy" ]; then rm "$FAKE/busy"; exit 1; fi\n')
         self.fake("ditto", 'touch "${!#}" 2>/dev/null || true\n')
         self.fake("xcrun", 'if [ "$1 $2" = "stapler staple" ] && [ -f "$FAKE/flaky" ]; then rm "$FAKE/flaky"; exit 65; fi\necho "xcrun $1 $2 $(basename "$3")" >> "$FAKE/log"\n[ "$1 $2" != "notarytool submit" ] || echo "{\\"id\\":\\"i\\"}"\n'
                            'if [ "$1 $2" = "notarytool wait" ]; then\n'
@@ -185,6 +202,9 @@ class SignFlow(ScriptCase):
         self.assertNotIn("secret", self.out + self.err + self.log)
         self.write("flaky", "")                      # 裝訂票據第一次失敗，重試要能接上
         self.assertEqual(self.sign(), 0, self.err)
+        self.write("busy", "")                       # hdiutil 忙碌、留下半個檔案：清掉重做，不重簽
+        self.assertEqual(self.sign(), 0, self.err)
+        self.assertEqual(self.log.count("notarytool submit app.zip"), 1)
         self.write("drop", "")                       # 等公證時斷線：用同一個編號接著等，不重送
         self.assertEqual(self.sign(), 0, self.err)
         self.assertEqual(self.log.count("notarytool submit app.zip"), 1)
