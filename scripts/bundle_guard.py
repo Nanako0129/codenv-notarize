@@ -3,7 +3,7 @@
 
   check    白名單檢查，可另存清單（--manifest）
   compare  跟原始碼 commit 逐檔比對，找出「編譯時被改過」的資源
-  extract  白名單檢查通過後才解開，並列出要簽的 Mach-O（由內往外）
+  extract  白名單檢查、跟原始碼比對都通過後才解開，並列出要簽的 Mach-O（由內往外）
 """
 import argparse
 import hashlib
@@ -232,7 +232,7 @@ def compare(files, policy, repo, commit):
             meta, path = rec.split(b"\t", 1)
             mode, _, oid = meta.split(b" ")
             tree[path.decode("utf-8")] = (mode.decode(), oid.decode())
-    unverified = []
+    unverified, used = [], set()
     for path, (data, _) in sorted(files.items()):
         if path in policy["allowed_machos"]:
             unverified.append(path)
@@ -253,6 +253,11 @@ def compare(files, policy, repo, commit):
         mode, oid = tree[origin]
         if mode == "120000" or hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != oid:
             raise Reject("跟原始碼不同（編譯時被改過）：%s ← %s" % (path, origin))
+        used.add(origin)
+    missing = sorted(p for p in tree if p not in used and p not in policy["source_excluded"]
+                     and any(p == r or (r.endswith("/") and p.startswith(r)) for r in policy["source_required"]))
+    if missing:
+        raise Reject("原始碼有、App 裡卻沒有的資源（共 %d 個）：%s" % (len(missing), missing[:20]))
     return unverified
 
 
@@ -261,6 +266,9 @@ def write_out(files, policy, dest):
         raise Reject("目的地已經存在：%s" % dest)
     root = os.path.join(dest, policy["app_name"])
     for path, (data, is_exec) in sorted(files.items()):
+        if path == "Contents/Info.plist":
+            # 寫出「檢查過的內容」，不沿用原始位元組：Python 與 macOS 對怪異 XML 的解讀可能不同
+            data = plistlib.dumps(read_plist(data))
         p = os.path.join(root, path)
         os.makedirs(os.path.dirname(p), mode=0o755, exist_ok=True)
         fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o755 if is_exec else 0o644)
@@ -290,9 +298,9 @@ def main(argv=None):
         if not re.fullmatch(r"[0-9]{2}\.[0-9]{2}\.[0-9]{2}", a.version):
             raise Reject("版本格式不對")
         files = load(a.tar, policy, a.version)
-        if a.cmd == "compare":
-            if not re.fullmatch(r"[0-9a-f]{40}", a.commit or ""):
-                raise Reject("commit 不是 40 碼")
+        if a.cmd in ("compare", "extract"):  # extract 也要比對：兩台機器的 tar 解析可能不同，不能只信 inspect 比過
+            if not a.repo or not re.fullmatch(r"[0-9a-f]{40}", a.commit or ""):
+                raise Reject("要有 --repo 與 40 碼的 --commit")
             print("無法跟原始碼比對的檔案：%s" % "、".join(compare(files, policy, a.repo, a.commit)))
         if a.cmd == "extract":
             write_out(files, policy, a.dest)

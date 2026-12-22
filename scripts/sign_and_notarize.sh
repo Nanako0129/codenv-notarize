@@ -46,17 +46,28 @@ retry() {
     return 1
 }
 
-submit() {  # 只有連編號都沒拿到（沒送成功）才算失敗
+submit() {  # 只送出、不等結果，先把編號拿到手；沒拿到編號才算失敗
+    local OUT
     OUT="$(xcrun notarytool submit "$1" --key "$WORK/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" \
-        --wait --timeout 45m --output-format json)" || true
+        --output-format json)" || true
     SID="$(jq -r '.id // empty' <<<"$OUT" 2>/dev/null || true)"
     [ -n "$SID" ]
 }
 
 notarize() {
-    local OUT="" SID="" STATUS
+    # 等待上限約 60 分鐘（50 分鐘＋最後一輪 10 分鐘），要做兩次，合計要小於 job 的 150 分鐘
+    local OUT="" SID="" STATUS="" END
     retry submit "$1" || true
-    STATUS="$(jq -r '.status // empty' <<<"$OUT" 2>/dev/null || true)"
+    END=$((SECONDS + ${NOTARY_LIMIT:-3000}))
+    while [ -n "$SID" ]; do
+        # 斷線或逾時就用同一個編號接著等，不必重送、也不必重新核准
+        OUT="$(xcrun notarytool wait "$SID" --key "$WORK/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" \
+            --timeout 10m --output-format json)" || true
+        STATUS="$(jq -r '.status // empty' <<<"$OUT" 2>/dev/null || true)"
+        case "$STATUS" in Accepted|Invalid|Rejected) break ;; esac
+        [ "$SECONDS" -lt "$END" ] || break
+        sleep "${RETRY_DELAY:-30}"
+    done
     echo "公證 $(basename "$1")：${STATUS:-沒有回應}（${SID:-沒有編號}）"
     [ "$STATUS" != Accepted ] || return 0
     [ -z "$SID" ] || xcrun notarytool log "$SID" --key "$WORK/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" || true

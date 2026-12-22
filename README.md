@@ -6,6 +6,8 @@
 - 每一版都要這個 repo 的擁有者看過差異、親自按核准才會簽。
 - 持有金鑰的那一步不會執行主 repo 的任何程式。
 
+流程與腳本的原始版本由 [olilllioli287](https://github.com/olilllioli287) 撰寫，檢查規則由這個 repo 維護。
+
 ## 流程
 
 ```text
@@ -14,20 +16,21 @@
   build     從這個 commit 編譯，產出 unsigned.tar          會執行主 repo 的程式，沒有金鑰
   inspect   白名單檢查、逐檔跟原始碼比對、寫審核摘要        另一台機器，不執行主 repo 的程式
   ── 停在這裡等你核准（最多 30 天）──
-  sign      確認是你核准的那一份 → 簽章 → 公證 → DMG → 驗收   有金鑰，不執行主 repo 的程式
+  sign      確認是你核准的那一份、再比對一次原始碼 → 簽章 → 公證 → DMG → 驗收   有金鑰，不執行主 repo 的程式
   callback  通知主 repo；主 repo 重新驗過才建立 Release
 ```
 
 ## 每次要做的事
 
 1. 收到 GitHub 的審核通知，打開那次 run。
-2. 看頁面下方 **inspect** 的摘要，點「跟上次核准的差異」。先看建置設定與相依套件，再看 `Sources/`。
-3. 沒問題就按 **Review deployments → apple-notarize → Approve and deploy**；有疑慮就按 **Reject**。
+2. **只看 `inspect` 的摘要**，並確認裡面的 commit 跟 run 標題的 40 碼相同。`build` 會執行主 repo 的程式，所以它也能寫出假的摘要，而且會排在前面；**`build` 底下只要出現摘要，就按 Reject**。
+3. 點「跟上次核准的差異」。先看建置設定與相依套件，再看 `Sources/`。GitHub 可能收起部分檔案，要看完整的就用摘要附的 `git diff` 指令。
+4. 沒問題就按 **Review deployments → apple-notarize → Approve and deploy**；有疑慮就按 **Reject**。
 
 要注意的地方：
 
 - 主程式 `Workbench` 是編譯出來的，沒辦法自動證明它等於原始碼，只能靠看差異。其他檔案都已逐一比對。
-- `Package.swift`、`Package.resolved`、`build.sh`、`vendor/` 有變動時請多看兩眼，這些會在編譯時執行，或直接編進主程式。
+- 「建置設定、相依套件與內附腳本的變動」有東西時請多看兩眼：這些會在編譯時執行、直接編進主程式，或讓差異頁把檔案收起來。看到編譯時會另外下載東西（`Package.resolved` 以外）就拒絕。
 - 摘要顯示「整份審核」時，代表沒有可用的上次核准紀錄，或這次不是接在上次之後。
 
 ## 第一次設定
@@ -38,7 +41,7 @@
    - Workflow permissions 選 *Read repository contents*。
 3. **Settings → Rules**：保護 `main`，禁止強制推送與刪除。
 4. **Settings → Environments** 建立 `apple-notarize`：
-   - *Required reviewers* 填你自己。
+   - *Required reviewers* 只填你自己；多一個人，那個人就能單獨核准，所以 `request` 會擋下來。
    - *Prevent self-review* **不要勾**：觸發用的 token 是你簽的，觸發者會顯示成你，勾了自己就不能核准。
    - *Allow administrators to bypass configured protection rules* **取消勾選**。
    - *Deployment branches and tags* 選 *Selected*，只加一條 branch `main`。
@@ -71,6 +74,8 @@
 | 簽章或公證失敗 | 請主 repo 重新送出請求，重新核准。`sign` 不接受重跑，重跑會被略過 |
 | 新的請求一直排隊 | 同一個標籤還有一次在等核准，先核准或拒絕那一次 |
 | `callback` 失敗 | 按 *Re-run failed jobs*，只會重送通知，不會重簽 |
+| 公證等到一半斷線 | 會用同一個編號接著等，約 60 分鐘沒結果才算失敗 |
+| 「App 裡卻沒有的資源」 | 主 repo 新增了沒有複製進 App 的檔案，或編譯時漏掉了。看過之後才加進 `policy.json` 的 `source_excluded` |
 | 「白名單外的可執行檔」 | 主 repo 新增了工具。看過之後加進 `policy.json` |
 | token 外洩 | 立刻撤銷重簽。拿到的人能觸發、取消、重跑、刪除 run，不能核准、讀不到金鑰、改不了程式 |
 | Apple 憑證外洩 | 到 Apple Developer 撤銷憑證；已公證的舊版可能也會打不開 |

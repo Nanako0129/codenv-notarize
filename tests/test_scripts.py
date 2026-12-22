@@ -79,12 +79,18 @@ class LastApproved(ScriptCase):
 
 class CheckEnvironment(ScriptCase):
     def test_all(self):
-        good = {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}]}, {"type": "branch_policy"}],
+        me = {"type": "User", "reviewer": {"login": "Nanako0129"}}
+        other = {"type": "User", "reviewer": {"login": "someone"}}
+        team = {"type": "Team", "reviewer": {"slug": "Nanako0129"}}
+        good = {"protection_rules": [{"type": "required_reviewers", "reviewers": [me]}, {"type": "branch_policy"}],
                 "can_admins_bypass": False, "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
         main = [{"name": "main", "type": "branch"}]
         self.fake("gh", 'case "$2" in */deployment-branch-policies) jq -r "$4" "$FAKE/p.json" ;; *) cat "$FAKE/e.json" ;; esac\n')
         for change, policies, rc in (({}, main, 0), ({"protection_rules": []}, main, 1), ({"can_admins_bypass": True}, main, 1),
                                      ({"protection_rules": [{"type": "required_reviewers", "reviewers": []}]}, main, 1),
+                                     ({"protection_rules": [{"type": "required_reviewers", "reviewers": [other]}]}, main, 1),
+                                     ({"protection_rules": [{"type": "required_reviewers", "reviewers": [me, other]}]}, main, 1),
+                                     ({"protection_rules": [{"type": "required_reviewers", "reviewers": [team]}]}, main, 1),
                                      ({"deployment_branch_policy": None}, main, 1), ({}, main + [{"name": "*", "type": "branch"}], 1),
                                      ({}, [{"name": "main", "type": "tag"}], 1), ({}, [], 1)):
             self.write("e.json", json.dumps(dict(good, **change)))
@@ -118,9 +124,19 @@ class Report(ScriptCase):
         self.assertIn("/compare/%s...%s" % (a, b), r)
         self.assertIn("建置設定、相依套件與內附腳本的變動：1 個檔案", r)
         self.assertIn("ab" * 32, r)
-        self.assertIn("同一個 commit", self.report(repo, b, b))
+        self.assertIn("git diff %s %s" % (a, b), r)
+        self.assertIn("重新編譯", self.report(repo, b, b))
         self.assertIn("不在這次的歷史裡", self.report(repo, evil, b))
         self.assertIn("不在這次的歷史裡", self.report(repo, "0" * 40, b))
+        # 會影響編譯或藏差異的檔案，放在哪一層都要列進重點；一般檔案不列
+        for n in ("Package@swift-6.2.swift", ".swiftpm/configuration/mirrors.json", "Sources/.gitattributes", ".gitmodules", "Sources/App.swift"):
+            self.write("source/" + n, "x")
+        self.git(repo, "add", "-A", "-f")
+        self.git(repo, "commit", "-qm", "hot")
+        hot = self.report(repo, b, self.git(repo, "rev-parse", "HEAD"))
+        self.assertIn("建置設定、相依套件與內附腳本的變動：4 個檔案", hot)
+        self.assertIn("全部變動：5 個檔案", hot)
+        self.assertNotIn("Sources/App.swift", hot.split("### 全部變動")[0])
         self.write("source/x`\n## 假的標題", "x")
         self.git(repo, "add", "-A")
         self.git(repo, "commit", "-qm", "c")
@@ -139,7 +155,10 @@ class SignFlow(ScriptCase):
         self.fake("codesign", 'echo "codesign ${!#} $*" >> "$FAKE/log"\n')
         self.fake("hdiutil", 'touch "${!#}"\n')
         self.fake("ditto", 'touch "${!#}" 2>/dev/null || true\n')
-        self.fake("xcrun", 'if [ "$1 $2" = "stapler staple" ] && [ -f "$FAKE/flaky" ]; then rm "$FAKE/flaky"; exit 65; fi\necho "xcrun $1 $2 $(basename "$3")" >> "$FAKE/log"\n[ "$1 $2" != "notarytool submit" ] || echo "{\\"id\\":\\"i\\",\\"status\\":\\"$STATUS\\"}"\n')
+        self.fake("xcrun", 'if [ "$1 $2" = "stapler staple" ] && [ -f "$FAKE/flaky" ]; then rm "$FAKE/flaky"; exit 65; fi\necho "xcrun $1 $2 $(basename "$3")" >> "$FAKE/log"\n[ "$1 $2" != "notarytool submit" ] || echo "{\\"id\\":\\"i\\"}"\n'
+                           'if [ "$1 $2" = "notarytool wait" ]; then\n'
+                           '  if [ -f "$FAKE/drop" ]; then rm "$FAKE/drop"; echo "network error" >&2; exit 1; fi\n'
+                           '  echo "{\\"id\\":\\"i\\",\\"status\\":\\"$STATUS\\"}"\nfi\n')
         os.makedirs(self.path("app/codenv.app"), exist_ok=True)
         self.write("list", "Contents/Helpers/deep/a\nContents/Helpers/b\n")
         self.write("log", "")
@@ -155,8 +174,8 @@ class SignFlow(ScriptCase):
         self.assertEqual(self.sign(), 0, self.err)
         steps = [x for x in self.log.splitlines() if x.startswith(("codesign", "xcrun"))]
         targets = [os.path.basename(x.split()[1]) if x.startswith("codesign") else " ".join(x.split()[1:]) for x in steps]
-        self.assertEqual(targets, ["a", "b", "codenv.app", "codenv.app", "notarytool submit app.zip", "stapler staple codenv.app",
-                                   "codenv.dmg", "notarytool submit codenv.dmg", "stapler staple codenv.dmg"])
+        self.assertEqual(targets, ["a", "b", "codenv.app", "codenv.app", "notarytool submit app.zip", "notarytool wait i", "stapler staple codenv.app",
+                                   "codenv.dmg", "notarytool submit codenv.dmg", "notarytool wait i", "stapler staple codenv.dmg"])
         signing = [x for x in steps if " --sign " in x]
         self.assertTrue(all("--deep" not in x and "--timestamp" in x for x in signing))
         self.assertTrue(all("--options runtime" in x for x in signing[:3]))
@@ -166,6 +185,10 @@ class SignFlow(ScriptCase):
         self.assertNotIn("secret", self.out + self.err + self.log)
         self.write("flaky", "")                      # 裝訂票據第一次失敗，重試要能接上
         self.assertEqual(self.sign(), 0, self.err)
+        self.write("drop", "")                       # 等公證時斷線：用同一個編號接著等，不重送
+        self.assertEqual(self.sign(), 0, self.err)
+        self.assertEqual(self.log.count("notarytool submit app.zip"), 1)
+        self.assertEqual(self.log.count("notarytool wait i"), 3)
         left = [f for _, _, fs in os.walk(self.dir) for f in fs if f.endswith((".p8", ".p12"))]
         self.assertEqual(left, [])
 
@@ -173,6 +196,9 @@ class SignFlow(ScriptCase):
         self.assertNotEqual(self.sign(status="Invalid"), 0)
         self.assertNotIn("stapler", self.log)
         self.assertIn("notarytool log", self.log)
+        self.assertEqual(self.log.count("notarytool wait"), 1)          # 明確被退就停，不再等
+        self.assertNotEqual(self.sign(status="In Progress", NOTARY_LIMIT="0"), 0)   # 一直沒結果：到上限就失敗
+        self.assertNotIn("stapler", self.log)
         self.assertIn("security delete-keychain", self.log)
         self.assertNotEqual(self.sign(identity='  1) %s "Apple Development: T (%s)"' % ("A" * 40, self.TEAM)), 0)
         self.assertNotIn("codesign", self.log)

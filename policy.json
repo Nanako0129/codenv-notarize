@@ -36,5 +36,8 @@
   ],
   "plist_source": "Info.plist",
   "plist_build_keys": {"CodenvSourceDir": ""},
-  "sensitive_paths": ["Package.swift", "Package.resolved", "build.sh", "Info.plist", "scripts/", "Resources/compat/bin/", "vendor/", ".github/"]
+  "source_required": ["Resources/", "icon/AppIcon.icns"],
+  "source_excluded": ["Resources/chat/test.html"],
+  "sensitive_paths": ["Package.swift", "Package.resolved", "build.sh", "Info.plist", "scripts/", "Resources/compat/bin/", "vendor/", ".github/"],
+  "sensitive_names": ["Package.swift", "Package@swift-*.swift", "Package.resolved", ".swiftpm", ".gitattributes", ".gitmodules"]
 }

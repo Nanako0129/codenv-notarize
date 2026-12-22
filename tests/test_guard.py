@@ -85,14 +85,50 @@ class GuardTest(unittest.TestCase):
             f[k] = v
         return f
 
+    def source(self, files):
+        """把 App 的資源放回原始碼的位置，做成一個 commit。回傳 (repo, commit)"""
+        repo = os.path.join(self.dir, "src")
+        for p, (data, _) in files.items():
+            if p == MAIN:
+                continue
+            src = "Info.plist" if p.endswith("Info.plist") else next(d + p[len(s):] for s, d in POLICY["source_map"] if p.startswith(s))
+            dst = os.path.join(repo, src)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "wb") as f:
+                f.write(data)
+        with open(os.path.join(repo, "Resources", "chat", "test.html"), "wb") as f:
+            f.write(b"not shipped")           # build.sh 本來就不複製這個檔，不能因此被擋
+        run = lambda *a: subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + list(a), check=True, stdout=subprocess.PIPE).stdout  # noqa: E731
+        run("init", "-q")
+        run("add", "-A")
+        run("commit", "-qm", "x")
+        return repo, run("rev-parse", "HEAD").decode().strip()
+
     def test_normal_and_extract(self):
-        self.ok(base())
+        repo, head = self.source(base())
+        # 內容相同、位元組不同的 Info.plist：可以過，但寫出來的要是重新產生的那份
+        odd = info().replace(b"<dict>", b"<!-- odd --><dict>", 1)
+        self.ok(self.with_(**{"Contents/Info.plist": (odd, 0o644)}))
         dest, lst = os.path.join(self.dir, "o"), os.path.join(self.dir, "l")
-        a = ["extract", "--tar", self.tar, "--policy", os.path.join(ROOT, "policy.json"), "--version", VER, "--dest", dest, "--macho-list", lst]
+        a = ["extract", "--tar", self.tar, "--policy", os.path.join(ROOT, "policy.json"), "--version", VER, "--dest", dest, "--macho-list", lst,
+             "--repo", repo, "--commit", head]
         self.assertEqual(g.main(a), 0)
         self.assertEqual(os.stat(os.path.join(dest, "codenv.app", MAIN)).st_mode & 0o7777, 0o755)
         self.assertEqual(os.path.getsize(lst), 0)
+        with open(os.path.join(dest, "codenv.app/Contents/Info.plist"), "rb") as f:
+            self.assertEqual(f.read(), info())
         self.assertEqual(g.main(a), 1)  # 目的地已存在就不蓋
+
+    def test_extract_compares_with_source(self):
+        repo, head = self.source(base())
+        self.pack(self.with_(**{"Contents/Resources/chat/index.html": (b"<script>", 0o644)}))
+        dest = os.path.join(self.dir, "o")
+        a = ["extract", "--tar", self.tar, "--policy", os.path.join(ROOT, "policy.json"), "--version", VER, "--dest", dest,
+             "--macho-list", os.path.join(self.dir, "l")]
+        self.assertEqual(g.main(a + ["--repo", repo, "--commit", head]), 1)   # 資源被改過
+        self.pack(base())
+        self.assertEqual(g.main(a), 1)                                         # 沒給原始碼就不解開
+        self.assertFalse(os.path.exists(dest))
 
     def test_rejected_tar_writes_nothing(self):
         self.pack(dict(base(), **{"Contents/Resources/evil": (macho(), 0o755)}))
@@ -175,22 +211,12 @@ class GuardTest(unittest.TestCase):
         self.bad(self.with_(**{"Contents/Info.plist": (b"junk", 0o644)}), "讀不懂")
 
     def test_compare_with_source(self):
-        repo = os.path.join(self.dir, "src")
         files = base()
-        for p, (data, m) in files.items():
-            if p == MAIN:
-                continue
-            src = "Info.plist" if p.endswith("Info.plist") else next(d + p[len(s):] for s, d in POLICY["source_map"] if p.startswith(s))
-            dst = os.path.join(repo, src)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            with open(dst, "wb") as f:
-                f.write(data)
-        run = lambda *a: subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com"] + list(a), check=True, stdout=subprocess.PIPE).stdout  # noqa: E731
-        run("init", "-q")
-        run("add", "-A")
-        run("commit", "-qm", "x")
-        head = run("rev-parse", "HEAD").decode().strip()
+        repo, head = self.source(files)
         self.assertEqual(g.compare(self.ok(files), POLICY, repo, head), [MAIN])
+        dropped = {p: v for p, v in files.items() if p != "Contents/Resources/chat/index.html"}
+        with self.assertRaisesRegex(g.Reject, "App 裡卻沒有的資源"):
+            g.compare(self.ok(dropped), POLICY, repo, head)
         for path, data, text in (("Contents/Resources/chat/index.html", b"<script>", "編譯時被改過"),
                                  ("Contents/Resources/bin/codenv-todo", b"#!/bin/sh\nevil", "編譯時被改過"),
                                  ("Contents/Resources/chat/new.js", b"evil", "找不到對應"),

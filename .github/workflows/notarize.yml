@@ -157,7 +157,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: 拿你核准的那一份，再檢查一次
+      - name: 拿你核准的那一份，再檢查、再跟原始碼比對一次
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
@@ -171,7 +171,7 @@ jobs:
           scripts/fetch_artifact.sh "$GITHUB_REPOSITORY" "$ARTIFACT_ID" unsigned.tar "$T/unsigned.tar" "$TAR_SHA"
           scripts/check_request.sh "$TAG" "$SHA" "$T/source.git"
           python3 -I scripts/bundle_guard.py extract --tar "$T/unsigned.tar" --policy policy.json --version "$VERSION" \
-            --dest "$T/app" --macho-list "$T/machos.txt"
+            --repo "$T/source.git" --commit "$SHA" --dest "$T/app" --macho-list "$T/machos.txt"
       - name: 簽章與公證
         env:
           VERSION: ${{ needs.request.outputs.version }}
