@@ -21,7 +21,7 @@ KCPW="$(openssl rand -hex 32)"
 security create-keychain -p "$KCPW" "$KC"
 security set-keychain-settings -lut 14400 "$KC"
 security unlock-keychain -p "$KCPW" "$KC"
-printf '%s' "$APPLE_CERT_P12_BASE64" | base64 -D > "$WORK/cert.p12"
+printf '%s' "$APPLE_CERT_P12_BASE64" | base64 --decode > "$WORK/cert.p12"
 # -x：匯入後不能再匯出；只准 codesign 使用
 security import "$WORK/cert.p12" -k "$KC" -f pkcs12 -P "$APPLE_CERT_PASSWORD" -x -T /usr/bin/codesign >/dev/null
 rm -f "$WORK/cert.p12"
