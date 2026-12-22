@@ -29,7 +29,8 @@ class ScriptCase(unittest.TestCase):
         self.write("bin/" + name, "#!/bin/bash\n" + body, 0o755)
 
     def run_(self, *a, **env):
-        r = subprocess.run(list(a), env=dict(self.env, **env), stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        r = subprocess.run(list(a), env=dict(self.env, **env), stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                           timeout=60)  # 腳本卡住就讓測試失敗，不要空轉到 job 逾時
         self.out, self.err = r.stdout, r.stderr
         return r.returncode
 

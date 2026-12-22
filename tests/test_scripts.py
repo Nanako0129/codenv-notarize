@@ -158,11 +158,11 @@ class SignFlow(ScriptCase):
         self.fake("xcrun", 'if [ "$1 $2" = "stapler staple" ] && [ -f "$FAKE/flaky" ]; then rm "$FAKE/flaky"; exit 65; fi\necho "xcrun $1 $2 $(basename "$3")" >> "$FAKE/log"\n[ "$1 $2" != "notarytool submit" ] || echo "{\\"id\\":\\"i\\"}"\n'
                            'if [ "$1 $2" = "notarytool wait" ]; then\n'
                            '  if [ -f "$FAKE/drop" ]; then rm "$FAKE/drop"; echo "network error" >&2; exit 1; fi\n'
-                           '  echo "{\\"id\\":\\"i\\",\\"status\\":\\"$STATUS\\"}"\nfi\n')
+                           '  echo "{\\"id\\":\\"i\\",\\"status\\":\\"$FAKE_STATUS\\"}"\nfi\n')
         os.makedirs(self.path("app/codenv.app"), exist_ok=True)
         self.write("list", "Contents/Helpers/deep/a\nContents/Helpers/b\n")
         self.write("log", "")
-        e = dict(GITHUB_ACTIONS="true", RETRY_DELAY="0", STATUS=status, APPLE_TEAM_ID=self.TEAM, APPLE_CERT_P12_BASE64="c2VjcmV0", APPLE_CERT_PASSWORD="pw-secret",
+        e = dict(GITHUB_ACTIONS="true", RETRY_DELAY="0", NOTARY_LIMIT="5", FAKE_STATUS=status, APPLE_TEAM_ID=self.TEAM, APPLE_CERT_P12_BASE64="c2VjcmV0", APPLE_CERT_PASSWORD="pw-secret",
                  NOTARY_KEY_P8="p8-secret", NOTARY_KEY_ID="k", NOTARY_ISSUER_ID="i")
         e.update(env)
         rc = self.run_(S + "/sign_and_notarize.sh", self.path("app/codenv.app"), "00.10.09", self.path("list"), self.path("codenv.dmg"), **e)
