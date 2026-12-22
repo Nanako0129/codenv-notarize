@@ -1,0 +1,40 @@
+{
+  "source_repo": "olilllioli287/codenv",
+  "bundle_id": "io.github.olilllioli287.codenv",
+  "app_name": "codenv.app",
+  "main_executable": "Contents/MacOS/Workbench",
+  "archs": ["arm64"],
+  "max_minos": "14.0",
+  "max_files": 5000,
+  "max_total_bytes": 300000000,
+  "allowed_top": ["Info.plist", "MacOS", "Resources"],
+  "allowed_machos": ["Contents/MacOS/Workbench"],
+  "allowed_scripts": [
+    "Contents/Resources/bin/codenv-todo",
+    "Contents/Resources/bin/codenv-browser",
+    "Contents/Resources/bin/memory-check",
+    "Contents/Resources/bin/compact-guard.py",
+    "Contents/Resources/bin/handoff-prep",
+    "Contents/Resources/bin/sendmessage-prewake.py",
+    "Contents/Resources/bin/solo-rtk-hook.py",
+    "Contents/Resources/compat/bin/cls",
+    "Contents/Resources/compat/bin/color",
+    "Contents/Resources/compat/bin/pause",
+    "Contents/Resources/compat/bin/title"
+  ],
+  "allowed_dylib_prefixes": ["/usr/lib/", "/System/Library/Frameworks/", "/System/Library/PrivateFrameworks/"],
+  "allowed_rpaths": [
+    "/usr/lib/swift",
+    "@loader_path",
+    "/Applications/Xcode[0-9A-Za-z._]*\\.app/Contents/Developer/Toolchains/XcodeDefault\\.xctoolchain/usr/lib/swift-[0-9.]+/macosx"
+  ],
+  "forbidden_plist_keys": ["LSEnvironment", "SMPrivilegedExecutables", "SMAuthorizedClients"],
+  "source_map": [
+    ["Contents/Resources/bin/", "scripts/"],
+    ["Contents/Resources/AppIcon.icns", "icon/AppIcon.icns"],
+    ["Contents/Resources/", "Resources/"]
+  ],
+  "plist_source": "Info.plist",
+  "plist_build_keys": {"CodenvSourceDir": ""},
+  "sensitive_paths": ["Package.swift", "Package.resolved", "build.sh", "Info.plist", "scripts/", "Resources/compat/bin/", "vendor/", ".github/"]
+}

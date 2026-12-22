@@ -1,0 +1,225 @@
+# codenv 簽章與公證。由主 repo（olilllioli287/codenv）推 v* 標籤後觸發。
+# 順序：request → build（無金鑰、會跑對方的程式）→ inspect（乾淨機器，產生審核摘要）
+#       → 你在 apple-notarize 按核准 → sign（有金鑰、不跑對方的程式）→ callback（通知主 repo 發布）
+# 這個 repo 不要用 actions/cache：build 會跑對方的程式，cache 可能被它寫入。
+name: notarize
+run-name: notarize ${{ inputs.tag }} ${{ inputs.commit_sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 版本標籤，例如 v00.10.09
+        required: true
+        type: string
+      commit_sha:
+        description: 標籤指向的 40 碼 commit
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: notarize-${{ inputs.tag }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  SOURCE_REPO: olilllioli287/codenv
+  SOURCE_URL: https://github.com/olilllioli287/codenv.git
+
+jobs:
+  request:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 確認核准關卡的設定
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/check_environment.sh
+      - name: 確認標籤與 commit
+        id: check
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.commit_sha }}
+        run: |
+          scripts/check_request.sh "$TAG" "$SHA" "$RUNNER_TEMP/source.git"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: request
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions: {}
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      # 這個 job 會執行主 repo 的 build.sh 和 Package.swift，所以沒有任何 secret，產出也一律當不可信
+      - name: 抓指定的 commit
+        env:
+          SHA: ${{ inputs.commit_sha }}
+        run: |
+          mkdir -p /private/tmp/codenv-build/src
+          cd /private/tmp/codenv-build/src
+          git init -q .
+          git fetch -q --depth=1 "$SOURCE_URL" "$SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SHA"
+      - name: 編譯（相依套件鎖在 Package.resolved）
+        run: |
+          cd /private/tmp/codenv-build/src
+          xcodebuild -version
+          swift --version
+          swift package resolve --force-resolved-versions
+          CODENV_SIGN_IDENTITY=- CODENV_SOURCE_DIR='' APP=/private/tmp/codenv-build/out/codenv.app \
+            ./build.sh --no-open --no-register
+          git diff --exit-code
+      - name: 打包
+        run: |
+          cd /private/tmp/codenv-build/out
+          rm -rf codenv.app/Contents/_CodeSignature
+          COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf "$RUNNER_TEMP/unsigned.tar" codenv.app
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: ${{ runner.temp }}/unsigned.tar
+          if-no-files-found: error
+          retention-days: 35
+
+  inspect:
+    needs: [request, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tar_sha256: ${{ steps.check.outputs.tar_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 白名單檢查、跟原始碼比對、寫審核摘要
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.commit_sha }}
+          VERSION: ${{ needs.request.outputs.version }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+        run: |
+          T="$RUNNER_TEMP"
+          TAR_SHA="$(scripts/fetch_artifact.sh "$GITHUB_REPOSITORY" "$ARTIFACT_ID" unsigned.tar "$T/unsigned.tar")"
+          scripts/check_request.sh "$TAG" "$SHA" "$T/source.git"
+          python3 -I scripts/bundle_guard.py compare --tar "$T/unsigned.tar" --policy policy.json --version "$VERSION" \
+            --repo "$T/source.git" --commit "$SHA" --manifest "$T/manifest.json"
+          BASE="$(scripts/last_approved.sh)"
+          python3 -I scripts/report.py --tag "$TAG" --commit "$SHA" --base "$BASE" --tar-sha256 "$TAR_SHA" \
+            --manifest "$T/manifest.json" --policy policy.json --repo "$T/source.git" > "$T/report.md"
+          cat "$T/report.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "tar_sha256=$TAR_SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: review
+          path: |
+            ${{ runner.temp }}/manifest.json
+            ${{ runner.temp }}/report.md
+          if-no-files-found: error
+          retention-days: 90
+
+  sign:
+    needs: [request, build, inspect]
+    # 不准重跑：重跑要不要再核准一次，GitHub 文件沒寫清楚。要重來就由主 repo 重新觸發，再核准一次。
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: macos-26
+    timeout-minutes: 150
+    environment: apple-notarize
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      dmg_sha256: ${{ steps.pack.outputs.dmg_sha256 }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 拿你核准的那一份，再檢查一次
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.commit_sha }}
+          VERSION: ${{ needs.request.outputs.version }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          TAR_SHA: ${{ needs.inspect.outputs.tar_sha256 }}
+        run: |
+          T="$RUNNER_TEMP"
+          test -n "$TAR_SHA"
+          scripts/fetch_artifact.sh "$GITHUB_REPOSITORY" "$ARTIFACT_ID" unsigned.tar "$T/unsigned.tar" "$TAR_SHA"
+          scripts/check_request.sh "$TAG" "$SHA" "$T/source.git"
+          python3 -I scripts/bundle_guard.py extract --tar "$T/unsigned.tar" --policy policy.json --version "$VERSION" \
+            --dest "$T/app" --macho-list "$T/machos.txt"
+      - name: 簽章與公證
+        env:
+          VERSION: ${{ needs.request.outputs.version }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          scripts/sign_and_notarize.sh "$RUNNER_TEMP/app/codenv.app" "$VERSION" "$RUNNER_TEMP/machos.txt" \
+            "$RUNNER_TEMP/codenv-$VERSION.dmg"
+      - name: 驗收
+        id: pack
+        env:
+          VERSION: ${{ needs.request.outputs.version }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          DMG="$RUNNER_TEMP/codenv-$VERSION.dmg"
+          scripts/verify_signed.sh "$DMG" "$VERSION" io.github.olilllioli287.codenv "$APPLE_TEAM_ID" arm64 "com.apple.security.automation.apple-events"
+          SUM="$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
+          echo "dmg_sha256=$SUM" >> "$GITHUB_OUTPUT"
+          { echo "## 已簽章並公證"; echo; echo "\`codenv-$VERSION.dmg\` SHA-256：\`$SUM\`"; } >> "$GITHUB_STEP_SUMMARY"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-dmg
+          path: ${{ runner.temp }}/codenv-${{ needs.request.outputs.version }}.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+  callback:
+    needs: [request, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: publish-callback
+    permissions: {}
+    steps:
+      # 這一步失敗可以單獨重跑（Re-run failed jobs），不會重簽
+      - name: 通知主 repo 發布
+        env:
+          GH_TOKEN: ${{ secrets.CODENV_ACTIONS_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.commit_sha }}
+          ARTIFACT_ID: ${{ needs.sign.outputs.artifact_id }}
+          DMG_SHA: ${{ needs.sign.outputs.dmg_sha256 }}
+        run: |
+          jq -n --arg tag "$TAG" --arg sha "$SHA" --arg run "$GITHUB_RUN_ID" --arg art "$ARTIFACT_ID" --arg dmg "$DMG_SHA" \
+            '{ref: "main", inputs: {tag: $tag, commit_sha: $sha, run_id: $run, artifact_id: $art, dmg_sha256: $dmg}}' |
+            gh api --method POST "repos/$SOURCE_REPO/actions/workflows/publish-signed.yml/dispatches" --input -
+          echo "已通知主 repo：https://github.com/$SOURCE_REPO/actions/workflows/publish-signed.yml" >> "$GITHUB_STEP_SUMMARY"
